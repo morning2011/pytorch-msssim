@@ -8,6 +8,41 @@ import torch.nn.functional as F
 from torch import Tensor
 
 
+# Low-precision inputs for which the SSIM moments must be accumulated in a
+# wider dtype.  For bright, nearly flat images the variance is the small
+# difference of two large moments, ``gaussian_filter(X * X) - mu ** 2``.
+# In float16 (e.g. raw 0..255 brightness units, where ``X * X`` is around
+# 6e4 and the float16 spacing is 32) this subtraction cancels the variance
+# completely: negative variances, NaN scores and non-finite gradients follow.
+# Promoting half/bfloat16 inputs to float32 keeps the exact same statistic
+# and autograd graph (the cast is differentiable, so gradients still reach
+# the original half-precision pixels), while float32/float64 inputs are
+# untouched and keep their existing precision.
+_STABLE_COMPUTE_DTYPE = {
+    torch.float16: torch.float32,
+    torch.bfloat16: torch.float32,
+}
+
+
+def _promote_low_precision(X: Tensor, Y: Tensor) -> Tuple[Tensor, Tensor]:
+    r"""Promote low-precision images to a stable compute dtype.
+
+    The statistical definition of SSIM/MS-SSIM is unchanged; only the dtype
+    used for the moment calculations is widened for half-precision inputs.
+    When one input is already float64 (e.g. a double-precision reference
+    paired with a half tensor), the wider dtype is kept.
+    """
+    dtypes = (X.dtype, Y.dtype)
+    if any(d in _STABLE_COMPUTE_DTYPE for d in dtypes):
+        if torch.float64 in dtypes:
+            compute_dtype = torch.float64
+        else:
+            compute_dtype = torch.float32
+        X = X.to(dtype=compute_dtype)
+        Y = Y.to(dtype=compute_dtype)
+    return X, Y
+
+
 def _fspecial_gauss_1d(size: int, sigma: float) -> Tensor:
     r"""Create 1-D gauss kernel
     Args:
@@ -138,6 +173,8 @@ def ssim(
     if len(X.shape) not in (4, 5):
         raise ValueError(f"Input images should be 4-d or 5-d tensors, but got {X.shape}")
 
+    X, Y = _promote_low_precision(X, Y)
+
     #if not X.type() == Y.type():
     #    raise ValueError(f"Input images should have the same dtype, but got {X.type()} and {Y.type()}.")
 
@@ -202,6 +239,8 @@ def ms_ssim(
         avg_pool = F.avg_pool3d
     else:
         raise ValueError(f"Input images should be 4-d or 5-d tensors, but got {X.shape}")
+
+    X, Y = _promote_low_precision(X, Y)
 
     if win is not None:  # set win_size
         win_size = win.shape[-1]
