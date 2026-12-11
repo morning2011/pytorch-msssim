@@ -82,6 +82,43 @@ For ssim, it is recommended to set `nonnegative_ssim=True` to avoid negative res
 
 For ms-ssim, there is no nonnegative_ssim option and the ssim reponses is forced to be non-negative to avoid NaN results.
 
+### 4. Per-image valid frames (padding-aware SSIM)
+
+When images with different aspect ratios are padded to a common canvas, the identical padding region (e.g. black bars) contributes near-perfect SSIM windows and inflates the batch score (e.g. a true similarity of about `-0.065` can be lifted to about `0.659`), so the loss no longer reflects the real picture. Pass the per-image valid frame with `valid_size` to count **only complete Gaussian windows inside each image's valid area**:
+
+```python
+from pytorch_msssim import ssim, ms_ssim, SSIM, MS_SSIM
+
+# X, Y: (N, C, H, W) padded to the same canvas; each image has its own valid (H, W),
+# anchored at the top-left corner of the canvas.
+valid_size = torch.tensor([
+    [128, 256],   # image 0: valid 128 x 256
+    [200, 200],   # image 1: valid 200 x 200
+])
+
+# (N,) per-image scores; each is computed exactly as ssim on the valid crop.
+ssim_val = ssim(X, Y, data_range=255, size_average=False, valid_size=valid_size)
+ms_ssim_val = ms_ssim(X, Y, data_range=255, size_average=False, valid_size=valid_size)
+
+# scalar loss over the valid pixels/windows only
+ssim_loss = 1 - ssim(X, Y, data_range=255, size_average=True, valid_size=valid_size)
+
+# Module calls have the same meaning as functional calls; the frame can be
+# passed per forward call or fixed in the constructor.
+ssim_module = SSIM(data_range=255, size_average=True, channel=3)
+ssim_loss = 1 - ssim_module(X, Y, valid_size=valid_size)
+ssim_module_fixed = SSIM(data_range=255, size_average=True, channel=3, valid_size=valid_size)
+ssim_loss = 1 - ssim_module_fixed(X, Y)
+```
+
+Properties:
+
+* The valid score and its gradient on valid pixels match the result of running the original `ssim`/`ms_ssim` independently on each image's valid crop within `1e-6`.
+* Gradients at padding pixels are exactly zero; changing the padding value, or changing another image's valid frame in the same batch, does not affect this image's score or gradient.
+* Besides `(N, 2)` valid sizes, the argument also accepts a shared `(H, W)` vector, `(N, 4)` per-dimension `(start, end)` bounds (`[top, bottom, left, right]`), or a boolean/float mask of shape `(N, H, W)` / `(N, 1, H, W)` (a window is counted only when all its pixels are valid). Aliases `valid`, `valid_sizes`, `valid_mask`, `mask`, `valid_region`, `roi`, `bbox` and `padding_mask` are accepted as well.
+* For 5-d inputs (volumes), `valid_size` has shape `(N, 3)` as `(D, H, W)`.
+* When `valid_size` is omitted (the default), the original whole-tensor behavior is unchanged.
+
 
 # Tests and Examples
 
