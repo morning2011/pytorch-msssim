@@ -82,6 +82,40 @@ For ssim, it is recommended to set `nonnegative_ssim=True` to avoid negative res
 
 For ms-ssim, there is no nonnegative_ssim option and the ssim reponses is forced to be non-negative to avoid NaN results.
 
+### 4. Per-image scale budget (mixed-depth batches)
+
+By default `ms_ssim` runs all images through every multi-scale level, which requires the
+input side to be larger than `(win_size - 1) * 2**(levels - 1)` and forces every image in a
+batch to share the same scale depth. The `scale_budget` argument lets each image use its own
+number of scales. A budget of `b` means `b-1` downsamplings with the ssim term evaluated at
+the deepest scale, using the weights `weights[:b]` -- exactly the result of calling
+`ms_ssim` on that image alone with the truncated weight list.
+
+- `scale_budget=None` (default): every image uses all levels, fully backwards compatible.
+- `scale_budget=b` (int): every image uses the same `b` scales. A small image that is legal
+  for `b` scales is no longer rejected just because the default configuration has five levels.
+- `scale_budget=[b_0, b_1, ...]` (sequence/tensor of length `N`): image `i` uses `b_i`
+  scales, so images with different scale depths can share one batch. An image only has to be
+  large enough for its **own** deepest scale; the budgets of the other images in the batch do
+  not change its score or its processable size range.
+
+The mixed-batch score and pixel gradient of every image match the independent, level-by-level
+computation (within floating-point precision, typically bit-identical).
+
+```python
+from pytorch_msssim import ms_ssim, MS_SSIM
+
+# all images use two scales (one downsampling)
+ms_ssim(X, Y, data_range=255, scale_budget=2)
+
+# each image uses its own scale depth inside one batch
+score = ms_ssim(X, Y, data_range=255, scale_budget=[1, 2, 3, 5])  # (N,)
+
+# the module accepts the same argument, and forward can override it per call
+loss_module = MS_SSIM(data_range=255, size_average=True, scale_budget=3)
+loss = 1 - loss_module(X, Y, scale_budget=[2, 2, 5, 5])
+```
+
 
 # Tests and Examples
 
